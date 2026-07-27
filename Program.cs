@@ -1,5 +1,6 @@
 ﻿using DotNetEnv;
 using LanguageBot0._0.Services;
+using LanguageBot0._0.Services.Background;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -38,3 +39,12 @@ var host = Host.CreateDefaultBuilder(args)
 
 Console.WriteLine("Запуск бота...");
 await host.RunAsync();
+
+// Регистрируем очередь как Singleton с емкостью 100 задач
+builder.Services.AddSingleton(new BackgroundTaskQueue(capacity: 100));
+
+// Регистрируем фоновый сервис, который будет постоянно слушать очередь
+builder.Services.AddHostedService();
+
+// Регистрируем сервис диалогов
+builder.Services.AddScoped();

@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "LanguageBot0.0": {
+      "commandName": "Project"
+    },
+    "Container (Dockerfile)": {
+      "commandName": "Docker"
+    }
+  }
+}

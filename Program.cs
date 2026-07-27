@@ -1,6 +1,10 @@
 ﻿using DotNetEnv;
+using LanguageBot0._0.Data;
 using LanguageBot0._0.Services;
 using LanguageBot0._0.Services.Background;
+using LanguageBot0._0.Services.Llm;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -26,25 +30,31 @@ var host = Host.CreateDefaultBuilder(args)
     })
     .ConfigureServices((context, services) =>
     {
-        // Регистрация клиентов и сервисов
+        // --- 1. База данных EF Core ---
+        var connectionString = context.Configuration.GetConnectionString("DefaultConnection")
+            ?? "Host=localhost;Port=5432;Database=languagebot_db;Username=bot_user;Password=bot_password123";
+
+        services.AddDbContext<AppDbContext>(options =>
+            options.UseNpgsql(connectionString));
+
+        // --- 2. Фоновая очередь задач ---
+        services.AddSingleton<IBackgroundTaskQueue>(new BackgroundTaskQueue(capacity: 100));
+        services.AddHostedService<QueuedHostedService>();
+
+        // --- 3. Telegram клиент ---
         services.AddSingleton<ITelegramBotClient>(new TelegramBotClient(token));
-        services.AddSingleton<IUserService, UserService>();
+
+        // --- 4. Сервисы приложения ---
+        // Важно: Сервисы, работающие с DbContext, должны быть Scoped, а не Singleton!
+        services.AddScoped<IUserService, UserService>();
+        services.AddScoped<IConversationService, ConversationService>();
         services.AddSingleton<IPromptBuilder, PromptBuilder>();
         services.AddTransient<UpdateHandler>();
 
-        // Регистрация фонового сервиса бота
+        // --- 5. Фоновый сервис бота ---
         services.AddHostedService<BotBackgroundService>();
     })
     .Build();
 
 Console.WriteLine("Запуск бота...");
 await host.RunAsync();
-
-// Регистрируем очередь как Singleton с емкостью 100 задач
-builder.Services.AddSingleton(new BackgroundTaskQueue(capacity: 100));
-
-// Регистрируем фоновый сервис, который будет постоянно слушать очередь
-builder.Services.AddHostedService();
-
-// Регистрируем сервис диалогов
-builder.Services.AddScoped();

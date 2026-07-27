@@ -2,8 +2,9 @@
 using LanguageBot0._0.Entities;
 using LanguageBot0._0.Models.DTOs;
 using LanguageBot0._0.Services;
+using LanguageBot0._0.Services.Llm;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using OpenAI;
 
 public class ConversationService : IConversationService
 {

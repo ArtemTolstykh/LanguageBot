@@ -48,8 +48,9 @@ var host = Host.CreateDefaultBuilder(args)
         // Важно: Сервисы, работающие с DbContext, должны быть Scoped, а не Singleton!
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IConversationService, ConversationService>();
-        services.AddSingleton<IPromptBuilder, PromptBuilder>();
+        services.AddScoped<IPromptBuilder, PromptBuilder>();
         services.AddTransient<UpdateHandler>();
+        services.AddScoped<IFactExtractionService, FactExtractionService>();
 
         // --- 5. Фоновый сервис бота ---
         services.AddHostedService<BotBackgroundService>();

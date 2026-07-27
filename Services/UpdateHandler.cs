@@ -1,5 +1,7 @@
 ﻿using LanguageBot0._0.Models;
 using LanguageBot0._0.Services;
+using LanguageBot0._0.Services.Background; // 👈 Добавлено
+using Microsoft.Extensions.DependencyInjection; // 👈 Добавлено
 using Microsoft.Extensions.Logging;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
@@ -14,17 +16,23 @@ public class UpdateHandler
     private readonly ITelegramBotClient _botClient;
     private readonly IUserService _userService;
     private readonly IPromptBuilder _promptBuilder;
+    private readonly IConversationService _conversationService; // 👈 1. Сервис диалогов
+    private readonly IBackgroundTaskQueue _taskQueue;          // 👈 2. Фоновая очередь
     private readonly ILogger<UpdateHandler> _logger;
 
     public UpdateHandler(
         ITelegramBotClient botClient,
         IUserService userService,
         IPromptBuilder promptBuilder,
+        IConversationService conversationService, // 👈 Внедряем
+        IBackgroundTaskQueue taskQueue,           // 👈 Внедряем
         ILogger<UpdateHandler> logger)
     {
         _botClient = botClient;
         _userService = userService;
         _promptBuilder = promptBuilder;
+        _conversationService = conversationService;
+        _taskQueue = taskQueue;
         _logger = logger;
     }
 
@@ -83,9 +91,7 @@ public class UpdateHandler
         // 2. Обработка текстовых вводов во время мастера настройки
         if (userSettings.CurrentStep == OnboardingStep.AwaitingNativeLangText)
         {
-            // Удаляем текстовое сообщение пользователя для чистоты чата
             await SafeDeleteMessageAsync(chatId, message.MessageId, cancellationToken);
-
             userSettings.NativeLanguage = SanitizeInput(text);
             await AskLearningLanguageAsync(chatId, userSettings.OnboardingMessageId, cancellationToken);
             return;
@@ -93,9 +99,7 @@ public class UpdateHandler
 
         if (userSettings.CurrentStep == OnboardingStep.AwaitingGoalText)
         {
-            // Удаляем текстовое сообщение пользователя для чистоты чата
             await SafeDeleteMessageAsync(chatId, message.MessageId, cancellationToken);
-
             userSettings.Goal = SanitizeInput(text);
             await FinishOnboardingAsync(chatId, userSettings, cancellationToken);
             return;
@@ -109,9 +113,20 @@ public class UpdateHandler
             return;
         }
 
-        // 4. Режим активного чата с AI
-        var masterPrompt = _promptBuilder.BuildMasterPrompt(userSettings);
+        // ================================================================
+        // 4. РЕЖИМ АКТИВНОГО ЧАТА С AI (ОБНОВЛЕННЫЙ БЛОК)
+        // ================================================================
 
+        // 4.1. Сохраняем входящее сообщение пользователя в базу
+        await _conversationService.SaveMessageAsync(chatId, "user", text, cancellationToken);
+
+        // 4.2. Получаем историю диалога для контекста
+        var contextHistory = await _conversationService.GetContextMessagesAsync(chatId, cancellationToken);
+
+        // 4.3. Собираем системный промпт (добавлен await и вызов Async-версии)
+        var masterPrompt = await _promptBuilder.BuildMasterPromptAsync(chatId, userSettings, cancellationToken);
+
+        // (Здесь в будущем будет вызов real DeepSeek client)
         var mockJsonResponse = $"""
             *🇬🇧 Ответ на английском:*
             Hello! That's a great topic to discuss. What do you think about it?
@@ -125,7 +140,29 @@ public class UpdateHandler
         var responseMessage = $"💡 *[MOCK AI RESPONSE]*\n\n{mockJsonResponse}\n\n" +
                               $"⚙️ _Использован Master Prompt_\n```json\n{masterPrompt}\n```";
 
+        // 4.4. Сохраняем ответ бота в базу
+        await _conversationService.SaveMessageAsync(chatId, "assistant", responseMessage, cancellationToken);
+
+        // 4.5. Отправляем ответ пользователю в Telegram
         await _botClient.SendMessage(chatId, responseMessage, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
+
+        // ----------------------------------------------------------------
+        // 4.6. ОТПРАВЛЯЕМ АНАЛИТИКУ В ФОНОВУЮ ОЧЕРЕДЬ (После ответа пользователю)
+        // ----------------------------------------------------------------
+
+        // Задача 1: Проверка и сжатие контекста
+        await _taskQueue.QueueBackgroundWorkItemAsync(async (serviceProvider, ct) =>
+        {
+            var conversationService = serviceProvider.GetRequiredService<IConversationService>();
+            await conversationService.CheckAndSummarizeIfNeededAsync(chatId, ct);
+        });
+
+        // Задача 2: Автоматическое извлечение фактов о пользователе
+        await _taskQueue.QueueBackgroundWorkItemAsync(async (serviceProvider, ct) =>
+        {
+            var factService = serviceProvider.GetRequiredService<IFactExtractionService>();
+            await factService.ExtractAndSaveFactsAsync(chatId, text, ct);
+        });
     }
 
     private async Task HandleCallbackQueryAsync(CallbackQuery callbackQuery, CancellationToken cancellationToken)
@@ -135,10 +172,8 @@ public class UpdateHandler
         var data = callbackQuery.Data ?? string.Empty;
         var settings = _userService.GetOrCreateSettings(chatId);
 
-        // Сохраняем ID карточки настройки
         settings.OnboardingMessageId = messageId;
 
-        // Защита от выбора недоступного языка
         if (data.EndsWith("_disabled"))
         {
             await _botClient.AnswerCallbackQuery(
@@ -158,7 +193,6 @@ public class UpdateHandler
             return;
         }
 
-        // Шаг 1: Родной язык
         if (data.StartsWith("lang_native:"))
         {
             var lang = data.Replace("lang_native:", "");
@@ -173,19 +207,16 @@ public class UpdateHandler
                 await AskLearningLanguageAsync(chatId, messageId, cancellationToken);
             }
         }
-        // Шаг 2: Изучаемый язык
         else if (data.StartsWith("lang_learn:"))
         {
             settings.LearningLanguage = data.Replace("lang_learn:", "");
             await AskLevelAsync(chatId, messageId, cancellationToken);
         }
-        // Шаг 3: Уровень
         else if (data.StartsWith("set_level:"))
         {
             settings.Level = data.Replace("set_level:", "");
             await AskGoalAsync(chatId, messageId, cancellationToken);
         }
-        // Шаг 4: Цель
         else if (data.StartsWith("set_goal:"))
         {
             var goal = data.Replace("set_goal:", "");
@@ -208,7 +239,6 @@ public class UpdateHandler
     {
         var settings = _userService.GetOrCreateSettings(chatId);
 
-        // Старое сообщение удаляем, чтобы не плодить карточки
         if (settings.OnboardingMessageId.HasValue)
         {
             await SafeDeleteMessageAsync(chatId, settings.OnboardingMessageId.Value, cancellationToken);
@@ -310,7 +340,6 @@ public class UpdateHandler
     {
         settings.CurrentStep = OnboardingStep.Completed;
 
-        // Удаляем инлайн-карточку настройки полностью для чистой ленты
         if (settings.OnboardingMessageId.HasValue)
         {
             await SafeDeleteMessageAsync(chatId, settings.OnboardingMessageId.Value, cancellationToken);
@@ -356,7 +385,6 @@ public class UpdateHandler
 
     #region Helper Methods (Editing & Cleanup)
 
-    // Вспомогательный метод: редактирует существующее сообщение или отправляет новое
     private async Task EditOrSendMessageAsync(long chatId, int? messageId, string text, InlineKeyboardMarkup? keyboard, CancellationToken ct)
     {
         if (messageId.HasValue)
@@ -374,11 +402,11 @@ public class UpdateHandler
             }
             catch (ApiRequestException ex) when (ex.Message.Contains("message is not modified"))
             {
-                return; // Игнорируем, если текст не изменился
+                return;
             }
             catch
             {
-                // Если не удалось отредактировать (например, сообщение слишком старое) — отправим новое
+                // Если редактирование не удалось, отправляем новое
             }
         }
 
@@ -387,7 +415,6 @@ public class UpdateHandler
         settings.OnboardingMessageId = sent.MessageId;
     }
 
-    // Безопасное удаление сообщения (без падения при отсутствии прав или устаревании)
     private async Task SafeDeleteMessageAsync(long chatId, int messageId, CancellationToken ct)
     {
         try

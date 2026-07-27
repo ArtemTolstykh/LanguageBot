@@ -1,15 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-using LanguageBot0._0.Models;
-using System.Collections.Concurrent;
+﻿using LanguageBot0._0.Models;
 
-namespace LanguageBot0._0.Services
+namespace LanguageBot0._0.Services;
+
+public interface IPromptBuilder
 {
-    public interface IPromptBuilder
-    {
-        string BuildMasterPrompt(UserSettings settings);
-    }
+    Task<string> BuildMasterPromptAsync(long userId, UserSettings settings, CancellationToken ct = default);
 }

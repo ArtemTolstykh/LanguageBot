@@ -16,7 +16,7 @@ public class PromptBuilder : IPromptBuilder
 
     public async Task<string> BuildMasterPromptAsync(long userId, UserSettings settings, CancellationToken ct = default)
     {
-        // 1. Извлекаем активные факты о пользователе из БД
+        // Строка 23: Достаем FactText (убедитесь, что название совпадает с UserFact.cs)
         var activeFacts = await _db.UserFacts
             .Where(f => f.UserId == userId && f.IsActive)
             .OrderByDescending(f => f.CreatedAt)
@@ -27,10 +27,8 @@ public class PromptBuilder : IPromptBuilder
             ? string.Join("\n", activeFacts.Select(f => $"- {f}"))
             : "- No facts recorded yet. Learn more about the user naturally during conversation.";
 
-        // 2. Формируем спецификацию для уровня CEFR
         string levelGuidelines = GetLevelGuidelines(settings.Level);
 
-        // 3. Сборка системного промпта
         var prompt = $"""
             You are an expert, friendly, and empathetic language tutor AI.
             Your task is to hold an engaging, natural conversation with the user to help them practice {settings.LearningLanguage}, while correcting their mistakes.
@@ -58,7 +56,7 @@ public class PromptBuilder : IPromptBuilder
             PART 2: FEEDBACK & CORRECTIONS ({settings.NativeLanguage})
             - Written EXCLUSIVELY in the user's native language ({settings.NativeLanguage}).
             - Highlight any grammar, vocabulary, or natural phrasing mistakes in the user's last message.
-            - If there are no mistakes, praise their sentence structure briefy.
+            - If there are no mistakes, praise their sentence structure briefly.
             """;
 
         return prompt;

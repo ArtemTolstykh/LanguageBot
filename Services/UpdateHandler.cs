@@ -150,14 +150,7 @@ public class UpdateHandler
         // 4.6. ОТПРАВЛЯЕМ АНАЛИТИКУ В ФОНОВУЮ ОЧЕРЕДЬ (После ответа пользователю)
         // ----------------------------------------------------------------
 
-        // Задача 1: Проверка и сжатие контекста
-        await _taskQueue.QueueBackgroundWorkItemAsync(async (serviceProvider, ct) =>
-        {
-            var conversationService = serviceProvider.GetRequiredService<IConversationService>();
-            await conversationService.CheckAndSummarizeIfNeededAsync(chatId, ct);
-        });
-
-        // Задача 2: Автоматическое извлечение фактов о пользователе
+        // Автоматическое извлечение фактов о пользователе
         await _taskQueue.QueueBackgroundWorkItemAsync(async (serviceProvider, ct) =>
         {
             var factService = serviceProvider.GetRequiredService<IFactExtractionService>();

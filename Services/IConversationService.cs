@@ -10,5 +10,4 @@ public interface IConversationService
 {
     Task SaveMessageAsync(long userId, string role, string content, CancellationToken ct = default);
     Task<List<ChatMessageDto>> GetContextMessagesAsync(long userId, CancellationToken ct = default);
-    Task CheckAndSummarizeIfNeededAsync(long userId, CancellationToken ct = default);
 }

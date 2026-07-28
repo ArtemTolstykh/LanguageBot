@@ -14,7 +14,7 @@ namespace LanguageBot0._0.Entities
         public User User { get; set; } = null!;
 
         // Пример: "Работает Python-разработчиком", "Готовится к собеседованию"
-        public string Fact { get; set; } = string.Empty;
+        public string FactText { get; set; } = string.Empty;
 
         // Категория для фильтрации (например: "Work", "Hobby", "Schedule", "Goal")
         public string Category { get; set; } = "General";

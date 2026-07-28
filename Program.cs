@@ -12,7 +12,6 @@ using Telegram.Bot;
 
 // 1. Загрузка переменных окружения из .env
 Env.Load();
-
 var token = Environment.GetEnvironmentVariable("TELEGRAM_BOT_TOKEN");
 if (string.IsNullOrWhiteSpace(token))
 {
@@ -37,7 +36,7 @@ var host = Host.CreateDefaultBuilder(args)
         services.AddDbContext<AppDbContext>(options =>
             options.UseNpgsql(connectionString));
 
-        // --- 2. Фоновая очередь задач ---
+        // --- 2. Фоновые очереди задач ---
         services.AddSingleton<IBackgroundTaskQueue>(new BackgroundTaskQueue(capacity: 100));
         services.AddHostedService<QueuedHostedService>();
 
@@ -52,7 +51,22 @@ var host = Host.CreateDefaultBuilder(args)
         services.AddTransient<UpdateHandler>();
         services.AddScoped<IFactExtractionService, FactExtractionService>();
 
-        // --- 5. Фоновый сервис бота ---
+        // --- 5. Фоновая суммаризация истории ---
+        services.AddScoped<ISummarizerService, SummarizerService>();
+        services.AddSingleton<ISummarizationQueue, SummarizationQueue>();
+        services.AddHostedService<SummarizationBackgroundService>();
+
+        // --- 6. LLM Клиент DeepSeek ---
+        services.Configure<DeepSeekOptions>(options =>
+        {
+            options.ApiKey = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY") ?? string.Empty;
+            options.BaseUrl = "https://api.deepseek.com";
+            options.Model = "deepseek-chat";
+        });
+
+        services.AddHttpClient<IDeepSeekClient, DeepSeekClient>();
+
+        // --- 7. Фоновый сервис бота ---
         services.AddHostedService<BotBackgroundService>();
     })
     .Build();

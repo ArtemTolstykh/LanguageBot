@@ -38,30 +38,30 @@ public class FactExtractionService : IFactExtractionService
         }
 
         // 2. Формируем промпт для экстракции фактов
-        var prompt = $"""
-            Analyze the following user message from a language learning chat.
-            Extract ANY long-term personal facts about the user mentioned implicitly or explicitly.
+        var prompt = $@"
+                Analyze the following user message from a language learning chat.
+                Extract ANY long-term personal facts about the user mentioned implicitly or explicitly.
 
-            CATEGORIES TO EXTRACT:
-            - Profession/Work/Studies (e.g., "Works as a Software Engineer")
-            - Hobbies/Interests/Sports (e.g., "Plays guitar", "Loves snowboarding")
-            - Family/Pets/Relationships (e.g., "Has a dog named Max", "Married")
-            - Location/Origin (e.g., "Lives in Georgia", "From Kazakhstan")
-            - Goals/Preferences (e.g., "Preparing for IELTS", "Enjoys sci-fi books")
+                CATEGORIES TO EXTRACT:
+                - Profession/Work/Studies (e.g., ""Works as a Software Engineer"")
+                - Hobbies/Interests/Sports (e.g., ""Plays guitar"", ""Loves snowboarding"")
+                - Family/Pets/Relationships (e.g., ""Has a dog named Max"", ""Married"")
+                - Location/Origin (e.g., ""Lives in Georgia"", ""From Kazakhstan"")
+                - Goals/Preferences (e.g., ""Preparing for IELTS"", ""Enjoys sci-fi books"")
 
-            IGNORE temporary states (e.g., "tired today", "going to bed", "eating lunch").
+                IGNORE temporary states (e.g., ""tired today"", ""going to bed"", ""eating lunch"").
 
-            USER MESSAGE: "{userMessageText}"
+                USER MESSAGE: ""{userMessageText}""
 
-            RETURN ONLY A VALID JSON OBJECT IN THIS EXACT FORMAT:
-            {{"facts": ["Fact 1", "Fact 2"]}}
-            If no long-term facts are found, return: {{"facts": []}}
-            """;
+                RETURN ONLY A VALID JSON OBJECT IN THIS EXACT FORMAT:
+                {{""facts"": [""Fact 1"", ""Fact 2""]}}
+                If no long-term facts are found, return: {{""facts"": []}}
+        ";
 
         try
         {
             // 3. Запрос к LLM
-            string responseJson = await _llmClient.GenerateTextAsync(prompt, ct);
+            string responseJson = await _llmClient.GetCompletionAsync(prompt, ct);
 
             // Очищаем JSON от возможных markdown-тегов ```json ... ```
             string cleanJson = CleanJsonOutput(responseJson);

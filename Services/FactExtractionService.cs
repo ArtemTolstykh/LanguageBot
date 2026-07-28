@@ -1,129 +1,160 @@
 ﻿using System.Text.Json;
 using LanguageBot0._0.Data;
 using LanguageBot0._0.Entities;
-using LanguageBot0._0.Models.DTOs;
 using LanguageBot0._0.Services.Llm;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+
+using LlmChatMessage = LanguageBot0._0.Services.Llm.ChatMessage;
 
 namespace LanguageBot0._0.Services;
 
 public interface IFactExtractionService
 {
-    Task ExtractAndSaveFactsAsync(long userId, string userMessageText, CancellationToken ct = default);
+    Task ExtractAndSaveFactsAsync(long chatId, string userMessage, CancellationToken ct = default);
+
 }
 
 public class FactExtractionService : IFactExtractionService
 {
-    private readonly AppDbContext _db;
-    private readonly IDeepSeekClient _llmClient;
+    private readonly AppDbContext _dbContext;
+    private readonly IDeepSeekClient _deepSeekClient;
     private readonly ILogger<FactExtractionService> _logger;
 
     public FactExtractionService(
-        AppDbContext db,
-        IDeepSeekClient llmClient,
+        AppDbContext dbContext,
+        IDeepSeekClient deepSeekClient,
         ILogger<FactExtractionService> logger)
     {
-        _db = db;
-        _llmClient = llmClient;
+        _dbContext = dbContext;
+        _deepSeekClient = deepSeekClient;
         _logger = logger;
     }
 
-    public async Task ExtractAndSaveFactsAsync(long userId, string userMessageText, CancellationToken ct = default)
+    public async Task ExtractAndSaveFactsAsync(long chatId, string userMessage, CancellationToken ct = default)
     {
-        // 1. Простая эвристика: пропускаем слишком короткие реплики
-        if (string.IsNullOrWhiteSpace(userMessageText) || userMessageText.Trim().Length < 12)
-        {
+        // Игнорируем пустые сообщения и команды Telegram (/start, /settings и т.д.)
+        if (string.IsNullOrWhiteSpace(userMessage) || userMessage.StartsWith("/"))
             return;
-        }
-
-        // 2. Формируем промпт для экстракции фактов
-        var prompt = $@"
-                Analyze the following user message from a language learning chat.
-                Extract ANY long-term personal facts about the user mentioned implicitly or explicitly.
-
-                CATEGORIES TO EXTRACT:
-                - Profession/Work/Studies (e.g., ""Works as a Software Engineer"")
-                - Hobbies/Interests/Sports (e.g., ""Plays guitar"", ""Loves snowboarding"")
-                - Family/Pets/Relationships (e.g., ""Has a dog named Max"", ""Married"")
-                - Location/Origin (e.g., ""Lives in Georgia"", ""From Kazakhstan"")
-                - Goals/Preferences (e.g., ""Preparing for IELTS"", ""Enjoys sci-fi books"")
-
-                IGNORE temporary states (e.g., ""tired today"", ""going to bed"", ""eating lunch"").
-
-                USER MESSAGE: ""{userMessageText}""
-
-                RETURN ONLY A VALID JSON OBJECT IN THIS EXACT FORMAT:
-                {{""facts"": [""Fact 1"", ""Fact 2""]}}
-                If no long-term facts are found, return: {{""facts"": []}}
-        ";
 
         try
         {
-            // 3. Запрос к LLM
-            string responseJson = await _llmClient.GetCompletionAsync(prompt, ct);
+            // 1. Формируем системный промпт с предложением разметить категории
+            var systemPrompt = """
+                Проанализируй сообщение пользователя и извлеки любые НОВЫЕ факты о нем (профессия, увлечения, семья, питомцы, место жительства, уровень языка, цели, предпочтения).
 
-            // Очищаем JSON от возможных markdown-тегов ```json ... ```
-            string cleanJson = CleanJsonOutput(responseJson);
+                Для каждого факта укажи наиболее подходящую категорию из списка: "Work", "Hobby", "Schedule", "Goal", "General".
 
-            var extractedData = JsonSerializer.Deserialize<ExtractedFactsDto>(cleanJson, new JsonSerializerOptions
+                Отвечай СТРОГО в формате JSON без каких-либо вводных слов или маркдауна:
+                {
+                  "facts": [
+                    { "text": "Работает Python-разработчиком", "category": "Work" },
+                    { "text": "Любит кататься на сноуборде", "category": "Hobby" }
+                  ]
+                }
+
+                Если сообщение НЕ содержит фактов о личности/жизни пользователя, верни:
+                {
+                  "facts": []
+                }
+                """;
+
+            // Используем явный LlmChatMessage вместо неоднозначного ChatMessage
+            var messages = new List<LlmChatMessage>
             {
-                PropertyNameCaseInsensitive = true
-            });
+                new LlmChatMessage { Role = "system", Content = systemPrompt },
+                new LlmChatMessage { Role = "user", Content = userMessage }
+            };
 
-            if (extractedData?.Facts == null || !extractedData.Facts.Any())
-            {
+            // 2. Запрос к DeepSeek
+            var response = await _deepSeekClient.GetCompletionAsync(messages, ct);
+            var extractedFacts = ParseFactsResponse(response);
+
+            if (extractedFacts.Count == 0)
                 return;
-            }
 
-            // 4. Загружаем существующие активные факты пользователя для дедупликации
-            var existingFacts = await _db.UserFacts
-                .Where(f => f.UserId == userId && f.IsActive)
+            // 3. Получаем список только АКТИВНЫХ фактов пользователя из БД для защиты от дублей
+            var existingFacts = await _dbContext.UserFacts
+                .Where(f => f.UserId == chatId && f.IsActive)
                 .Select(f => f.FactText.ToLower())
                 .ToListAsync(ct);
 
-            var newFactEntities = new List<UserFact>();
+            var newFactsToAdd = new List<UserFact>();
 
-            foreach (var fact in extractedData.Facts)
+            foreach (var factDto in extractedFacts)
             {
-                string trimmedFact = fact.Trim();
+                var trimmedText = factDto.Text?.Trim();
+                if (string.IsNullOrWhiteSpace(trimmedText)) continue;
 
-                // Простая проверка на дубликаты
-                if (!existingFacts.Any(ef => ef.Contains(trimmedFact.ToLower()) || trimmedFact.ToLower().Contains(ef)))
+                // Если такого текста ещё нет среди активных фактов — добавляем
+                if (!existingFacts.Contains(trimmedText.ToLower()))
                 {
-                    newFactEntities.Add(new UserFact
+                    newFactsToAdd.Add(new UserFact
                     {
-                        UserId = userId,
-                        FactText = trimmedFact,
+                        UserId = chatId,
+                        FactText = trimmedText,
+                        Category = string.IsNullOrWhiteSpace(factDto.Category) ? "General" : factDto.Category,
                         IsActive = true,
                         CreatedAt = DateTime.UtcNow
                     });
                 }
             }
 
-            if (newFactEntities.Any())
+            if (newFactsToAdd.Count > 0)
             {
-                _db.UserFacts.AddRange(newFactEntities);
-                await _db.SaveChangesAsync(ct);
-                _logger.LogInformation("Extracted and saved {Count} new facts for UserId {UserId}", newFactEntities.Count, userId);
+                await _dbContext.UserFacts.AddRangeAsync(newFactsToAdd, ct);
+                await _dbContext.SaveChangesAsync(ct);
+                _logger.LogInformation("Извлечено и сохранено {Count} новых фактов для UserId {UserId}", newFactsToAdd.Count, chatId);
             }
         }
         catch (Exception ex)
         {
-            // Фоновая экстракция не должна ломать работу бота, просто логируем ошибку
-            _logger.LogError(ex, "Failed to extract facts for UserId {UserId}", userId);
+            _logger.LogError(ex, "Ошибка при автоматическом извлечении фактов для UserId {UserId}", chatId);
         }
     }
 
-    private static string CleanJsonOutput(string input)
+    private List<ExtractedFactDto> ParseFactsResponse(string rawResponse)
     {
-        if (string.IsNullOrWhiteSpace(input)) return "{\"facts\":[]}";
+        if (string.IsNullOrWhiteSpace(rawResponse)) return new();
 
-        var clean = input.Trim();
-        if (clean.StartsWith("```json")) clean = clean.Substring(7);
-        if (clean.StartsWith("```")) clean = clean.Substring(3);
-        if (clean.EndsWith("```")) clean = clean.Substring(0, clean.Length - 3);
+        var text = rawResponse.Trim();
 
-        return clean.Trim();
+        // Очистка от ```json ... ```
+        if (text.StartsWith("```json", StringComparison.OrdinalIgnoreCase)) text = text.Substring(7);
+        else if (text.StartsWith("```")) text = text.Substring(3);
+        if (text.EndsWith("```")) text = text.Substring(0, text.Length - 3);
+        text = text.Trim();
+
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            if (doc.RootElement.TryGetProperty("facts", out var factsElement) && factsElement.ValueKind == JsonValueKind.Array)
+            {
+                var result = new List<ExtractedFactDto>();
+                foreach (var item in factsElement.EnumerateArray())
+                {
+                    var textValue = item.TryGetProperty("text", out var t) ? t.GetString() : null;
+                    var categoryValue = item.TryGetProperty("category", out var c) ? c.GetString() : "General";
+
+                    if (!string.IsNullOrWhiteSpace(textValue))
+                    {
+                        result.Add(new ExtractedFactDto { Text = textValue, Category = categoryValue ?? "General" });
+                    }
+                }
+                return result;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось распарсить JSON с фактами. Ответ LLM: {Raw}", rawResponse);
+        }
+
+        return new();
+    }
+
+    private class ExtractedFactDto
+    {
+        public string? Text { get; set; }
+        public string? Category { get; set; }
     }
 }

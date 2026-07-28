@@ -35,10 +35,37 @@ public class ConversationService : IConversationService
     /// <summary>
     /// Сохранение нового сообщения в БД и отправка сигнала на фоновую суммаризацию
     /// </summary>
-    public async Task SaveMessageAsync(long userId, string role, string content, CancellationToken ct = default)
+    public async Task SaveMessageAsync(long userId, string role, string content, CancellationToken ct)
     {
-        var message = new ChatMessageEntity
+        // 1. Проверяем, есть ли такой пользователь в таблице Users (используем _db!)
+        var user = await _db.Users.FindAsync(new object[] { userId }, ct);
+
+        // 2. Если пользователя нет — создаем базовую запись
+        if (user == null)
         {
+            user = new User
+            {
+                Id = userId,
+                CreatedAt = DateTime.UtcNow,
+                LastActiveAt = DateTime.UtcNow
+                // Username и FirstName здесь недоступны, так как мы передаем только userId.
+                // В будущем создание пользователя лучше перенести в UpdateHandler, 
+                // где есть доступ к объекту message.From (чтобы сохранить никнейм из Telegram).
+            };
+
+            _db.Users.Add(user);
+            await _db.SaveChangesAsync(ct); // Сохраняем пользователя в БД
+        }
+        else
+        {
+            // Если пользователь есть, можно заодно обновить его активность
+            user.LastActiveAt = DateTime.UtcNow;
+        }
+
+        // 3. Теперь добавляем сообщение — внешний ключ (UserId) точно существует
+        var chatMessage = new ChatMessageEntity
+        {
+            Id = Guid.NewGuid(),
             UserId = userId,
             Role = role,
             Content = content,
@@ -46,11 +73,8 @@ public class ConversationService : IConversationService
             IsSummarized = false
         };
 
-        _db.ChatMessages.Add(message);
-        await _db.SaveChangesAsync(ct);
-
-        // Отправляем ID пользователя в фоновую очередь на проверку
-        _queue.QueueUserForSummarization(userId);
+        _db.ChatMessages.Add(chatMessage);
+        await _db.SaveChangesAsync(ct); // Сохраняем сообщение
     }
 
     /// <summary>

@@ -1,13 +1,16 @@
 ﻿using LanguageBot0._0.Models;
 using LanguageBot0._0.Services;
-using LanguageBot0._0.Services.Background; // 👈 Добавлено
-using Microsoft.Extensions.DependencyInjection; // 👈 Добавлено
+using LanguageBot0._0.Services.Background;
+using LanguageBot0._0.Services.Llm;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Telegram.Bot;
 using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Telegram.Bot.Types.ReplyMarkups;
+
+using LlmChatMessage = LanguageBot0._0.Services.Llm.ChatMessage;
 
 namespace LanguageBot0._0.Services;
 
@@ -16,16 +19,18 @@ public class UpdateHandler
     private readonly ITelegramBotClient _botClient;
     private readonly IUserService _userService;
     private readonly IPromptBuilder _promptBuilder;
-    private readonly IConversationService _conversationService; // 👈 1. Сервис диалогов
-    private readonly IBackgroundTaskQueue _taskQueue;          // 👈 2. Фоновая очередь
+    private readonly IConversationService _conversationService;
+    private readonly IBackgroundTaskQueue _taskQueue;
+    private readonly IDeepSeekClient _deepSeekClient;
     private readonly ILogger<UpdateHandler> _logger;
 
     public UpdateHandler(
         ITelegramBotClient botClient,
         IUserService userService,
         IPromptBuilder promptBuilder,
-        IConversationService conversationService, // 👈 Внедряем
-        IBackgroundTaskQueue taskQueue,           // 👈 Внедряем
+        IConversationService conversationService,
+        IBackgroundTaskQueue taskQueue,
+        IDeepSeekClient deepSeekClient,
         ILogger<UpdateHandler> logger)
     {
         _botClient = botClient;
@@ -33,6 +38,7 @@ public class UpdateHandler
         _promptBuilder = promptBuilder;
         _conversationService = conversationService;
         _taskQueue = taskQueue;
+        _deepSeekClient = deepSeekClient;
         _logger = logger;
     }
 
@@ -114,48 +120,68 @@ public class UpdateHandler
         }
 
         // ================================================================
-        // 4. РЕЖИМ АКТИВНОГО ЧАТА С AI (ОБНОВЛЕННЫЙ БЛОК)
+        // 4. РЕЖИМ АКТИВНОГО ЧАТА С AI (С ДЕБАГОМ ЗАПРОСА В DEEPSEEK)
         // ================================================================
 
         // 4.1. Сохраняем входящее сообщение пользователя в базу
         await _conversationService.SaveMessageAsync(chatId, "user", text, cancellationToken);
 
-        // 4.2. Получаем историю диалога для контекста
+        // 4.2. Получаем историю диалога для контекста (скользящее окно + суммари)
         var contextHistory = await _conversationService.GetContextMessagesAsync(chatId, cancellationToken);
 
-        // 4.3. Собираем системный промпт (добавлен await и вызов Async-версии)
+        // 4.3. Собираем системный мастер-промпт
         var masterPrompt = await _promptBuilder.BuildMasterPromptAsync(chatId, userSettings, cancellationToken);
 
-        // (Здесь в будущем будет вызов real DeepSeek client)
-        var mockJsonResponse = $"""
-            *🇬🇧 Ответ на английском:*
-            Hello! That's a great topic to discuss. What do you think about it?
-
-            ---
-            *📝 Разбор и исправления ({EscapeMarkdown(userSettings.NativeLanguage)}):*
-            Ваше сообщение: "{EscapeMarkdown(text)}"
-            Ошибок не обнаружено! Отличная грамматика.
-            """;
-
-        var responseMessage = $"💡 *[MOCK AI RESPONSE]*\n\n{mockJsonResponse}\n\n" +
-                              $"⚙️ _Использован Master Prompt_\n```json\n{masterPrompt}\n```";
-
-        // 4.4. Сохраняем ответ бота в базу
-        await _conversationService.SaveMessageAsync(chatId, "assistant", responseMessage, cancellationToken);
-
-        // 4.5. Отправляем ответ пользователю в Telegram
-        await _botClient.SendMessage(chatId, responseMessage, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
-
-        // ----------------------------------------------------------------
-        // 4.6. ОТПРАВЛЯЕМ АНАЛИТИКУ В ФОНОВУЮ ОЧЕРЕДЬ (После ответа пользователю)
-        // ----------------------------------------------------------------
-
-        // Автоматическое извлечение фактов о пользователе
-        await _taskQueue.QueueBackgroundWorkItemAsync(async (serviceProvider, ct) =>
+        // 4.4. Формируем список сообщений строго типа LlmChatMessage
+        var apiMessages = new List<LlmChatMessage>
         {
-            var factService = serviceProvider.GetRequiredService<IFactExtractionService>();
-            await factService.ExtractAndSaveFactsAsync(chatId, text, ct);
+            new LlmChatMessage { Role = "system", Content = masterPrompt }
+        };
+
+        foreach (var msg in contextHistory)
+        {
+            apiMessages.Add(new LlmChatMessage { Role = msg.Role, Content = msg.Content });
+        }
+
+        // ----------------------------------------------------------------
+        // 🛠 ДЕБАГ ВЫВОД: Покажем в логах и отправляем в Telegram
+        // ----------------------------------------------------------------
+        var debugPayloadJson = System.Text.Json.JsonSerializer.Serialize(apiMessages, new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true
         });
+
+        _logger.LogInformation("Отправка запроса в DeepSeek для ChatId {ChatId}:\n{Payload}", chatId, debugPayloadJson);
+
+        var debugTelegramMessage = $"🛠 *[DEBUG: API PAYLOAD TO DEEPSEEK]*\n```json\n{EscapeMarkdown(debugPayloadJson)}\n```";
+        await _botClient.SendMessage(chatId, debugTelegramMessage, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
+
+        // ----------------------------------------------------------------
+        // 4.5. Отправляем реальный запрос в DeepSeek
+        // ----------------------------------------------------------------
+        string rawAiResponse;
+        try
+        {
+            await _botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
+            rawAiResponse = await _deepSeekClient.GetCompletionAsync(apiMessages, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Ошибка при запросе к DeepSeek API для chatId {ChatId}", chatId);
+            rawAiResponse = "⚠️ Извините, произошла ошибка при обращении к AI. Попробуйте еще раз через пару секунд.";
+        }
+
+        // ----------------------------------------------------------------
+        // 4.6. Парсим и форматируем ответ для Telegram
+        // ----------------------------------------------------------------
+        var parsedDto = LlmResponseParser.Parse(rawAiResponse, _logger);
+        var formattedTelegramMessage = LlmResponseParser.FormatForTelegram(parsedDto, userSettings.NativeLanguage);
+
+        // 4.7. Сохраняем сырой или распарсенный ответ бота в базу
+        await _conversationService.SaveMessageAsync(chatId, "assistant", parsedDto.Reply, cancellationToken);
+
+        // 4.8. Отправляем красиво отформатированный ответ пользователю
+        await _botClient.SendMessage(chatId, formattedTelegramMessage, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
     }
 
     private async Task HandleCallbackQueryAsync(CallbackQuery callbackQuery, CancellationToken cancellationToken)

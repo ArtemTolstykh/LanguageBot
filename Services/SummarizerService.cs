@@ -79,7 +79,8 @@ public class SummarizerService : ISummarizerService
         try
         {
             // 5. Запрос к LLM
-            string newSummaryText = await _llmClient.GetCompletionAsync(prompt, ct);
+            var summaryResponse = await _llmClient.GetCompletionAsync(prompt, ct);
+            string newSummaryText = summaryResponse.Content;
 
             if (string.IsNullOrWhiteSpace(newSummaryText))
             {

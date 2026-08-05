@@ -68,7 +68,7 @@ public class FactExtractionService : IFactExtractionService
 
             // 2. Запрос к DeepSeek
             var response = await _deepSeekClient.GetCompletionAsync(messages, ct);
-            var extractedFacts = ParseFactsResponse(response);
+            var extractedFacts = ParseFactsResponse(response.Content);
 
             if (extractedFacts.Count == 0)
                 return;

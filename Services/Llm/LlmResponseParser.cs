@@ -1,112 +1,80 @@
-﻿using System.Text.Json;
-using LanguageBot0._0.Models.DTOs;
-using Microsoft.Extensions.Logging;
+﻿using Microsoft.Extensions.Logging;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace LanguageBot0._0.Services.Llm;
 
+public class LlmResponseDto
+{
+    [JsonPropertyName("target_language_response")]
+    public string TargetLanguageResponse { get; set; } = string.Empty;
+
+    [JsonPropertyName("feedback")]
+    public string Feedback { get; set; } = string.Empty;
+
+    // Резервное поле на случай, если JSON не распарсится
+    public string Reply => TargetLanguageResponse;
+}
+
 public static class LlmResponseParser
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    public static LlmResponseDto Parse(string rawAiResponse, ILogger logger)
     {
-        PropertyNameCaseInsensitive = true
-    };
-
-    /// <summary>
-    /// Безопасно парсит JSON от LLM. Если JSON невалидный, заворачивает весь сырой текст в Reply.
-    /// </summary>
-    public static LlmResponseDto Parse(string rawResponse, ILogger? logger = null)
-    {
-        if (string.IsNullOrWhiteSpace(rawResponse))
+        if (string.IsNullOrWhiteSpace(rawAiResponse))
         {
-            return new LlmResponseDto { Reply = "⚠️ Получен пустой ответ от AI." };
+            return new LlmResponseDto { TargetLanguageResponse = "Получен пустой ответ от AI." };
         }
 
         try
         {
-            // 1. Очищаем от возможного обёртывания в markdown-код ```json ... ```
-            var cleanedJson = CleanJsonString(rawResponse);
+            var options = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            };
 
-            // 2. Пробуем десериализовать
-            var dto = JsonSerializer.Deserialize<LlmResponseDto>(cleanedJson, JsonOptions);
+            var dto = JsonSerializer.Deserialize<LlmResponseDto>(rawAiResponse, options);
 
-            if (dto != null && !string.IsNullOrWhiteSpace(dto.Reply))
+            if (dto != null)
             {
                 return dto;
             }
         }
         catch (Exception ex)
         {
-            logger?.LogWarning(ex, "Не удалось распарсить JSON от LLM. Используем fallback. Сырой ответ: {Raw}", rawResponse);
+            logger.LogError(ex, "Ошибка парсинга JSON от DeepSeek. Сырой ответ: {RawResponse}", rawAiResponse);
         }
 
-        // Fallback: если модель ответила обычной строкой вместо JSON
-        return new LlmResponseDto
-        {
-            Reply = rawResponse.Trim()
-        };
+        // Фолбэк: если AI прислал обычный текст вместо JSON
+        return new LlmResponseDto { TargetLanguageResponse = rawAiResponse };
     }
 
-    /// <summary>
-    /// Форматирует DTO в красивый текст для Telegram
-    /// </summary>
     public static string FormatForTelegram(LlmResponseDto dto, string nativeLanguage)
     {
-        var sb = new System.Text.StringBuilder();
+        var responseText = WebUtility.HtmlEncode(dto.TargetLanguageResponse?.Trim() ?? "");
+        var result = responseText;
 
-        // 1. Ответ на изучаемом языке
-        sb.AppendLine("💬 *Ответ:*");
-        sb.AppendLine(EscapeMarkdownExceptBold(dto.Reply));
-
-        // 2. Разбор ошибок / Фидбек (если есть)
         if (!string.IsNullOrWhiteSpace(dto.Feedback))
         {
-            sb.AppendLine();
-            sb.AppendLine($"📝 *Разбор ({EscapeMarkdownExceptBold(nativeLanguage)}):*");
-            sb.AppendLine(EscapeMarkdownExceptBold(dto.Feedback));
-        }
+            var feedbackText = WebUtility.HtmlEncode(dto.Feedback.Trim());
 
-        // 3. Дополнительные исправления (если выделены списком)
-        if (dto.Corrections != null && dto.Corrections.Count > 0)
-        {
-            sb.AppendLine();
-            sb.AppendLine("🎯 *Замечания:*");
-            foreach (var corr in dto.Corrections)
+            // Если основного ответа нет, выводим только фидбек без переноса строк вначале
+            if (string.IsNullOrWhiteSpace(result))
             {
-                sb.AppendLine($"• {EscapeMarkdownExceptBold(corr)}");
+                result = $"<blockquote expandable>💡 <b>Фидбек и разбор ошибок</b>\n\n{feedbackText}</blockquote>";
+            }
+            else
+            {
+                result += $"\n\n<blockquote expandable>💡 <b>Фидбек и разбор ошибок</b>\n\n{feedbackText}</blockquote>";
             }
         }
 
-        return sb.ToString();
-    }
-
-    private static string CleanJsonString(string input)
-    {
-        var text = input.Trim();
-
-        // Удаляем ```json и ```
-        if (text.StartsWith("```json", StringComparison.OrdinalIgnoreCase))
+        // Защита от пустого текста: если AI вернул пустые поля
+        if (string.IsNullOrWhiteSpace(result))
         {
-            text = text.Substring(7);
-        }
-        else if (text.StartsWith("```"))
-        {
-            text = text.Substring(3);
+            result = "👌 Понял вас! Отправьте следующее сообщение для продолжения.";
         }
 
-        if (text.EndsWith("```"))
-        {
-            text = text.Substring(0, text.Length - 3);
-        }
-
-        return text.Trim();
-    }
-
-    private static string EscapeMarkdownExceptBold(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-        return text
-            .Replace("_", "\\_")
-            .Replace("`", "\\`")
-            .Replace("[", "\\[");
+        return result;
     }
 }

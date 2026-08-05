@@ -1,7 +1,9 @@
-﻿using LanguageBot0._0.Models;
+﻿using LanguageBot0._0.Entities;
+using LanguageBot0._0.Models;
 using LanguageBot0._0.Services;
 using LanguageBot0._0.Services.Background;
 using LanguageBot0._0.Services.Llm;
+using LanguageBot0._0.Data;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Telegram.Bot;
@@ -22,6 +24,7 @@ public class UpdateHandler
     private readonly IConversationService _conversationService;
     private readonly IBackgroundTaskQueue _taskQueue;
     private readonly IDeepSeekClient _deepSeekClient;
+    private readonly AppDbContext _db;
     private readonly ILogger<UpdateHandler> _logger;
 
     public UpdateHandler(
@@ -31,6 +34,7 @@ public class UpdateHandler
         IConversationService conversationService,
         IBackgroundTaskQueue taskQueue,
         IDeepSeekClient deepSeekClient,
+        AppDbContext db,
         ILogger<UpdateHandler> logger)
     {
         _botClient = botClient;
@@ -39,6 +43,7 @@ public class UpdateHandler
         _conversationService = conversationService;
         _taskQueue = taskQueue;
         _deepSeekClient = deepSeekClient;
+        _db = db;
         _logger = logger;
     }
 
@@ -153,8 +158,8 @@ public class UpdateHandler
 
         _logger.LogInformation("Отправка запроса в DeepSeek для ChatId {ChatId}:\n{Payload}", chatId, debugPayloadJson);
 
-        var debugTelegramMessage = $"🛠 *[DEBUG: API PAYLOAD TO DEEPSEEK]*\n```json\n{EscapeMarkdown(debugPayloadJson)}\n```";
-        await _botClient.SendMessage(chatId, debugTelegramMessage, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
+        //var debugTelegramMessage = $"🛠 *[DEBUG: API PAYLOAD TO DEEPSEEK]*\n```json\n{EscapeMarkdown(debugPayloadJson)}\n```";
+        //await _botClient.SendMessage(chatId, debugTelegramMessage, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
 
         // ----------------------------------------------------------------
         // 4.5. Отправляем реальный запрос в DeepSeek
@@ -163,12 +168,36 @@ public class UpdateHandler
         try
         {
             await _botClient.SendChatAction(chatId, ChatAction.Typing, cancellationToken: cancellationToken);
-            rawAiResponse = await _deepSeekClient.GetCompletionAsync(apiMessages, cancellationToken);
+
+            // Получаем полный ответ с токенами
+            var llmResponse = await _deepSeekClient.GetCompletionAsync(apiMessages, cancellationToken);
+            rawAiResponse = llmResponse.Content;
+
+            // Сохраняем расход токенов в PostgreSQL для Grafana
+            var usageLog = new TokenUsageLog
+            {
+                UserId = chatId,
+                Model = llmResponse.Model,
+                PromptTokens = llmResponse.PromptTokens,
+                CompletionTokens = llmResponse.CompletionTokens,
+                IsSuccess = true,
+                CreatedAt = DateTime.UtcNow
+            };
+            _db.TokenUsageLogs.Add(usageLog);
+            await _db.SaveChangesAsync(cancellationToken);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Ошибка при запросе к DeepSeek API для chatId {ChatId}", chatId);
-            rawAiResponse = "⚠️ Извините, произошла ошибка при обращении к AI. Попробуйте еще раз через пару секунд.";
+
+            // Отправляем сообщение напрямую пользователю
+            await _botClient.SendMessage(
+                chatId,
+                "⚠️ Извините, произошла ошибка при обращении к AI. Попробуйте еще раз через пару секунд.",
+                cancellationToken: cancellationToken);
+
+            // ВАЖНО: Прерываем выполнение метода!
+            return;
         }
 
         // ----------------------------------------------------------------
@@ -181,7 +210,12 @@ public class UpdateHandler
         await _conversationService.SaveMessageAsync(chatId, "assistant", parsedDto.Reply, cancellationToken);
 
         // 4.8. Отправляем красиво отформатированный ответ пользователю
-        await _botClient.SendMessage(chatId, formattedTelegramMessage, parseMode: ParseMode.Markdown, cancellationToken: cancellationToken);
+        // 4.8. Отправляем красиво отформатированный ответ пользователю
+        await _botClient.SendMessage(
+            chatId,
+            formattedTelegramMessage,
+            parseMode: ParseMode.Html,
+            cancellationToken: cancellationToken);
     }
 
     private async Task HandleCallbackQueryAsync(CallbackQuery callbackQuery, CancellationToken cancellationToken)

@@ -32,6 +32,7 @@ public class PromptBuilder : IPromptBuilder
         var prompt = $"""
             You are an expert, friendly, and empathetic language tutor AI.
             Your task is to hold an engaging, natural conversation with the user to help them practice {settings.LearningLanguage}, while correcting their mistakes.
+            Be sure to return the response in JSON format.
 
             === STUDENT PROFILE ===
             - Native Language: {settings.NativeLanguage}

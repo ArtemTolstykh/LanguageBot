@@ -71,5 +71,15 @@ var host = Host.CreateDefaultBuilder(args)
     })
     .Build();
 
+using (var scope = host.Services.CreateScope())
+{
+    var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+    // Команда EnsureCreated() проверяет, есть ли таблицы в базе.
+    // Если таблиц нет (как у нас сейчас), она автоматически создаст их
+    // на основе твоих файлов User.cs, UserSettings.cs и других!
+    dbContext.Database.EnsureCreated();
+}
+
 Console.WriteLine("Запуск бота...");
 await host.RunAsync();

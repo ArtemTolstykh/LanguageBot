@@ -8,7 +8,7 @@ namespace LanguageBot0._0.Services.Llm
 {
     public interface IDeepSeekClient
     {
-        Task<string> GetCompletionAsync(string prompt, CancellationToken ct = default);
-        Task<string> GetCompletionAsync(IEnumerable<ChatMessage> messages, CancellationToken ct = default);
+        Task<DeepSeekResponse> GetCompletionAsync(IEnumerable<ChatMessage> messages, CancellationToken ct = default);
+        Task<DeepSeekResponse> GetCompletionAsync(string prompt, CancellationToken ct = default);
     }
 }
